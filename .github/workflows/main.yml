@@ -1,4 +1,4 @@
-name: Android CI (Expo Local Gradle)
+name: Android CI (Expo Local Gradle – Release)
 
 on:
   push:
@@ -14,7 +14,7 @@ jobs:
     timeout-minutes: 90
 
     env:
-      ZIP_NAME: CyberChessExpo.zip   # <-- mude se o seu ZIP tiver outro nome
+      ZIP_NAME: CyberChessExpo.zip   # <-- mude se o nome do seu ZIP for outro
       APP_DIR: app
       NODE_VERSION: 18
 
@@ -59,7 +59,7 @@ jobs:
           cache: 'npm'
           cache-dependency-path: ${{ env.APP_DIR }}/package.json
 
-      # 1) Remover react-native-reanimated do package.json (evita crash do plugin no CI)
+      # 1) Remover react-native-reanimated no CI (evita crash do plugin)
       - name: Remove react-native-reanimated from package.json
         working-directory: ${{ env.APP_DIR }}
         run: |
@@ -69,7 +69,7 @@ jobs:
         working-directory: ${{ env.APP_DIR }}
         run: |
           npm i
-          # não usar 'expo install' aqui para não reinstalar reanimated automaticamente
+          # não usar 'expo install' para não reinstalar reanimated automaticamente
 
       # 2) Remover plugin de config do Reanimated do app.json (se existir)
       - name: Remove reanimated config plugin from app.json
@@ -77,13 +77,13 @@ jobs:
         run: |
           node -e "const fs=require('fs'); const f='app.json'; const j=JSON.parse(fs.readFileSync(f,'utf8')); if(j.expo&&Array.isArray(j.expo.plugins)){ j.expo.plugins=j.expo.plugins.filter(x=>{ if(typeof x==='string') return !x.includes('react-native-reanimated/plugin'); if(Array.isArray(x)) return !(x[0]&&typeof x[0]==='string'&&x[0].includes('react-native-reanimated/plugin')); return true;});} fs.writeFileSync(f, JSON.stringify(j,null,2)); console.log('Plugins ajustados.');"
 
-      # 3) Garantir expo.android.package (obrigatório no prebuild em modo CI)
+      # 3) Garantir expo.android.package (obrigatório em modo CI)
       - name: Ensure expo.android.package in app.json
         working-directory: ${{ env.APP_DIR }}
         run: |
           node -e "const fs=require('fs'); const f='app.json'; const j=JSON.parse(fs.readFileSync(f,'utf8')); j.expo=j.expo||{}; j.expo.android=j.expo.android||{}; if(!j.expo.android.package){ j.expo.android.package='com.samuel.cyberchess'; } fs.writeFileSync(f, JSON.stringify(j,null,2)); console.log('android.package =', j.expo.android.package);"
 
-      # 4) Escrever babel.config.js mínimo (sem plugins)
+      # 4) Babel mínimo: sem plugins
       - name: Write minimal babel.config.js
         working-directory: ${{ env.APP_DIR }}
         run: |
@@ -94,16 +94,13 @@ jobs:
           };
           JS
 
-      # 5) (Novo) Gerar PNGs válidos para icon/adaptive-icon/splash
+      # 5) (Novo) Gerar PNGs válidos para icon/adaptive-icon/splash (evita erro do jimp)
       - name: Generate valid PNG assets (icon, adaptive-icon, splash)
         working-directory: ${{ env.APP_DIR }}
         run: |
           mkdir -p assets
-          # Ícone 1024x1024 (quadrado) com fundo #0a0c14
           convert -size 1024x1024 canvas:"#0a0c14" assets/icon.png
-          # Adaptive icon 1024x1024
           convert -size 1024x1024 canvas:"#0a0c14" assets/adaptive-icon.png
-          # Splash 2000x2000 (grande) com fundo #0a0c14
           convert -size 2000x2000 canvas:"#0a0c14" assets/splash.png
           echo "PNG assets gerados."
 
@@ -113,7 +110,7 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      # 6) Definir caminhos do SDK Android usando diretório temporário do runner
+      # 6) Definir caminhos do SDK Android
       - name: Define Android env paths
         run: |
           echo "ANDROID_SDK_ROOT=$RUNNER_TEMP/android-sdk" >> $GITHUB_ENV
@@ -129,7 +126,6 @@ jobs:
 
           yes | "$SDKMAN" --sdk_root="$ANDROID_SDK_ROOT" --licenses
 
-          # Plataforma 34; se falhar, instala 33
           if ! yes | "$SDKMAN" --sdk_root="$ANDROID_SDK_ROOT" "platforms;android-34" ; then
             yes | "$SDKMAN" --sdk_root="$ANDROID_SDK_ROOT" "platforms;android-33"
           fi
@@ -148,21 +144,36 @@ jobs:
         run: |
           npx expo prebuild -p android --no-install
 
+      # 8) Patch do Gradle: assinar release com debug keystore e desativar minify/shrink
+      - name: Patch Gradle for release signing & packaging
+        working-directory: ${{ env.APP_DIR }}/android/app
+        run: |
+          FILE=build.gradle
+          # Se existir bloco 'release { ... }', injeta configs; senão cria dentro de buildTypes
+          if grep -q "release\\s*{" "$FILE"; then
+            # injeta linhas após a primeira ocorrência de 'release {'
+            sed -i '0,/release[[:space:]]*{/s//release {\n            signingConfig signingConfigs.debug\n            minifyEnabled false\n            shrinkResources false/' "$FILE" || true
+          else
+            # cria bloco release padrão
+            sed -i '/buildTypes[[:space:]]*{/a\        release {\n            signingConfig signingConfigs.debug\n            minifyEnabled false\n            shrinkResources false\n        }' "$FILE" || true
+          fi
+
       - name: Make Gradle wrapper executable
         working-directory: ${{ env.APP_DIR }}/android
         run: chmod +x ./gradlew
 
-      - name: Build Debug APK (Gradle)
+      # 9) Build **Release** (bundle JS embutido, sem Metro)
+      - name: Build Release APK (Gradle)
         working-directory: ${{ env.APP_DIR }}/android
         env:
           GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8"
           ANDROID_SDK_ROOT: ${{ env.ANDROID_SDK_ROOT }}
           ANDROID_HOME: ${{ env.ANDROID_HOME }}
         run: |
-          ./gradlew :app:assembleDebug --no-daemon
+          ./gradlew :app:assembleRelease --no-daemon
 
-      - name: Upload APK artifact
+      - name: Upload APK artifact (release)
         uses: actions/upload-artifact@v4
         with:
-          name: app-debug
-          path: ${{ env.APP_DIR }}/android/app/build/outputs/apk/debug/app-debug.apk
+          name: app-release
+          path: ${{ env.APP_DIR }}/android/app/build/outputs/apk/release/app-release.apk
