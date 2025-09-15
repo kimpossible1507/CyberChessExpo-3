@@ -59,17 +59,11 @@ jobs:
           cache: 'npm'
           cache-dependency-path: ${{ env.APP_DIR }}/package.json
 
-      # 1) Remover react-native-reanimated do package.json (CI)
+      # 1) Remover react-native-reanimated do package.json (evita crash do plugin no CI)
       - name: Remove react-native-reanimated from package.json
         working-directory: ${{ env.APP_DIR }}
         run: |
-          node -e "let p=require('./package.json'); let changed=false; if(p.dependencies && p.dependencies['react-native-reanimated']){delete p.dependencies['react-native-reanimated']; changed=true;} if(p.devDependencies && p.devDependencies['react-native-reanimated']){delete p.devDependencies['react-native-reanimated']; changed=true;} if(changed){require('fs').writeFileSync('package.json', JSON.stringify(p,null,2)); console.log('Removido react-native-reanimated.')} else {console.log('react-native-reanimated não estava no package.json.');}"
-
-      # 2) Remover plugin de config do Reanimated do app.json
-      - name: Remove reanimated config plugin from app.json
-        working-directory: ${{ env.APP_DIR }}
-        run: |
-          node -e "const fs=require('fs'); const j=JSON.parse(fs.readFileSync('app.json','utf8')); if(j.expo && Array.isArray(j.expo.plugins)){ j.expo.plugins = j.expo.plugins.filter(x => { if(typeof x==='string') return !x.includes('react-native-reanimated/plugin'); if(Array.isArray(x)) return !(x[0] && typeof x[0]==='string' && x[0].includes('react-native-reanimated/plugin')); return true; }); } fs.writeFileSync('app.json', JSON.stringify(j,null,2)); console.log('Limpado app.json.plugins de reanimated (se existia).');"
+          node -e "let fs=require('fs'),p=require('./package.json'),chg=false; if(p.dependencies&&p.dependencies['react-native-reanimated']){delete p.dependencies['react-native-reanimated']; chg=true;} if(p.devDependencies&&p.devDependencies['react-native-reanimated']){delete p.devDependencies['react-native-reanimated']; chg=true;} if(chg) fs.writeFileSync('package.json', JSON.stringify(p,null,2)); console.log(chg?'Removido reanimated.':'reanimated não estava no package.json.');"
 
       - name: Install JS deps
         working-directory: ${{ env.APP_DIR }}
@@ -77,7 +71,19 @@ jobs:
           npm i
           # não usar 'expo install' aqui para não reinstalar reanimated automaticamente
 
-      # 3) Babel mínimo sem plugins
+      # 2) Remover plugin de config do Reanimated do app.json (se existir)
+      - name: Remove reanimated config plugin from app.json
+        working-directory: ${{ env.APP_DIR }}
+        run: |
+          node -e "const fs=require('fs'); const f='app.json'; const j=JSON.parse(fs.readFileSync(f,'utf8')); if(j.expo&&Array.isArray(j.expo.plugins)){ j.expo.plugins=j.expo.plugins.filter(x=>{ if(typeof x==='string') return !x.includes('react-native-reanimated/plugin'); if(Array.isArray(x)) return !(x[0]&&typeof x[0]==='string'&&x[0].includes('react-native-reanimated/plugin')); return true;});} fs.writeFileSync(f, JSON.stringify(j,null,2)); console.log('Plugins ajustados.');"
+
+      # 3) Garantir expo.android.package (obrigatório no prebuild em modo CI)
+      - name: Ensure expo.android.package in app.json
+        working-directory: ${{ env.APP_DIR }}
+        run: |
+          node -e "const fs=require('fs'); const f='app.json'; const j=JSON.parse(fs.readFileSync(f,'utf8')); j.expo=j.expo||{}; j.expo.android=j.expo.android||{}; if(!j.expo.android.package){ j.expo.android.package='com.samuel.cyberchess'; } fs.writeFileSync(f, JSON.stringify(j,null,2)); console.log('android.package =', j.expo.android.package);"
+
+      # 4) Babel mínimo: sem plugins
       - name: Write minimal babel.config.js
         working-directory: ${{ env.APP_DIR }}
         run: |
@@ -94,7 +100,7 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      # 4) Definir caminhos do SDK Android usando diretório temporário do runner
+      # 5) Definir caminhos do SDK Android usando diretório temporário do runner
       - name: Define Android env paths
         run: |
           echo "ANDROID_SDK_ROOT=$RUNNER_TEMP/android-sdk" >> $GITHUB_ENV
@@ -120,7 +126,7 @@ jobs:
           yes | "$SDKMAN" --sdk_root="$ANDROID_SDK_ROOT" "build-tools;34.0.0" || \
           yes | "$SDKMAN" --sdk_root="$ANDROID_SDK_ROOT" "build-tools;33.0.2"
 
-      # 5) Expo prebuild para gerar android/ (CI=1; sem --non-interactive)
+      # 6) Expo prebuild para gerar android/ (CI=1; sem --non-interactive)
       - name: Expo prebuild (gera android/)
         working-directory: ${{ env.APP_DIR }}
         env:
