@@ -63,7 +63,6 @@ jobs:
         working-directory: ${{ env.APP_DIR }}
         run: |
           npm ci || npm i
-          # Tenta alinhar dependências do Expo sem falhar o job se algo travar
           npx expo install --non-interactive || true
 
       - name: Set up JDK 17
@@ -72,7 +71,7 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      # >>> CORREÇÃO AQUI: definir ANDROID_SDK_ROOT/HOME via GITHUB_ENV (usa $RUNNER_TEMP do runner)
+      # Define pastas do SDK Android usando o diretório temporário do runner
       - name: Define Android env paths
         run: |
           echo "ANDROID_SDK_ROOT=$RUNNER_TEMP/android-sdk" >> $GITHUB_ENV
@@ -98,10 +97,32 @@ jobs:
           yes | "$SDKMAN" --sdk_root="$ANDROID_SDK_ROOT" "build-tools;34.0.0" || \
           yes | "$SDKMAN" --sdk_root="$ANDROID_SDK_ROOT" "build-tools;33.0.2"
 
-      - name: Expo prebuild (gera android/)
+      # Patch do babel.config.js para evitar o crash do plugin do Reanimated no CI
+      - name: Patch babel.config.js for CI (disable reanimated plugin on CI)
         working-directory: ${{ env.APP_DIR }}
         run: |
-          npx expo prebuild -p android --non-interactive --no-install
+          cat > babel.config.js <<'JS'
+          module.exports = function(api) {
+            api.cache(true);
+            const plugins = [];
+            // No CI, desativamos o plugin para evitar crash do Reanimated no prebuild
+            if (!process.env.CI) {
+              plugins.push('react-native-reanimated/plugin');
+            }
+            return {
+              presets: ['babel-preset-expo'],
+              plugins,
+            };
+          };
+          JS
+
+      # Expo prebuild para gerar android/ (sem --non-interactive; com CI=1)
+      - name: Expo prebuild (gera android/)
+        working-directory: ${{ env.APP_DIR }}
+        env:
+          CI: "1"
+        run: |
+          npx expo prebuild -p android --no-install
 
       - name: Make Gradle wrapper executable
         working-directory: ${{ env.APP_DIR }}/android
@@ -110,8 +131,9 @@ jobs:
       - name: Build Debug APK (Gradle)
         working-directory: ${{ env.APP_DIR }}/android
         env:
-          # Ajuste de RAM do Gradle para builds mais pesados
-          GRADLE_OPTS: "-Dorg.gradle.jvmargs='-Xmx3g -Dfile.encoding=UTF-8'"
+          GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8"
+          ANDROID_SDK_ROOT: ${{ env.ANDROID_SDK_ROOT }}
+          ANDROID_HOME: ${{ env.ANDROID_HOME }}
         run: |
           ./gradlew :app:assembleDebug --no-daemon
 
