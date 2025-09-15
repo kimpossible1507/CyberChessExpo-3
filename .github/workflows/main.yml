@@ -36,7 +36,7 @@ jobs:
             exit 1
           fi
           unzip -q "$ZIP_NAME" -d "$APP_DIR"
-          # Se o ZIP tiver uma pasta única interna (ex.: CyberChessExpo/...), achata para $APP_DIR/
+          # Se o ZIP vier com uma pasta única interna (ex.: CyberChessExpo/...), achata para $APP_DIR/
           INNER=$(ls -1 "$APP_DIR" | head -n 1)
           if [ -d "$APP_DIR/$INNER" ] && [ -f "$APP_DIR/$INNER/package.json" ]; then
             shopt -s dotglob
@@ -59,11 +59,31 @@ jobs:
           cache: 'npm'
           cache-dependency-path: ${{ env.APP_DIR }}/package.json
 
+      # ---- Remover Reanimated do package.json para evitar crash do plugin no Babel (CI) ----
+      - name: Remove react-native-reanimated from package.json
+        working-directory: ${{ env.APP_DIR }}
+        run: |
+          node -e "let p=require('./package.json'); if(p.dependencies&&p.dependencies['react-native-reanimated']){delete p.dependencies['react-native-reanimated']; require('fs').writeFileSync('package.json', JSON.stringify(p,null,2)); console.log('Removido react-native-reanimated de dependencies.')} else {console.log('react-native-reanimated não estava em dependencies.');}"
+
       - name: Install JS deps
         working-directory: ${{ env.APP_DIR }}
         run: |
-          npm ci || npm i
-          npx expo install --non-interactive || true
+          npm i
+          # Não usar expo install aqui para não reintroduzir reanimated automaticamente
+
+      # ---- Babel mínimo: sem plugins (evita carregar o plugin do Reanimated) ----
+      - name: Write minimal babel.config.js
+        working-directory: ${{ env.APP_DIR }}
+        run: |
+          cat > babel.config.js <<'JS'
+          module.exports = function(api) {
+            api.cache(true);
+            return {
+              presets: ['babel-preset-expo'],
+              plugins: []
+            };
+          };
+          JS
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -71,7 +91,7 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      # Define pastas do SDK Android usando o diretório temporário do runner
+      # Definir caminhos do SDK Android usando diretório temporário do runner
       - name: Define Android env paths
         run: |
           echo "ANDROID_SDK_ROOT=$RUNNER_TEMP/android-sdk" >> $GITHUB_ENV
@@ -97,30 +117,12 @@ jobs:
           yes | "$SDKMAN" --sdk_root="$ANDROID_SDK_ROOT" "build-tools;34.0.0" || \
           yes | "$SDKMAN" --sdk_root="$ANDROID_SDK_ROOT" "build-tools;33.0.2"
 
-      # Patch do babel.config.js para evitar o crash do plugin do Reanimated no CI
-      - name: Patch babel.config.js for CI (disable reanimated plugin on CI)
-        working-directory: ${{ env.APP_DIR }}
-        run: |
-          cat > babel.config.js <<'JS'
-          module.exports = function(api) {
-            api.cache(true);
-            const plugins = [];
-            // No CI, desativamos o plugin para evitar crash do Reanimated no prebuild
-            if (!process.env.CI) {
-              plugins.push('react-native-reanimated/plugin');
-            }
-            return {
-              presets: ['babel-preset-expo'],
-              plugins,
-            };
-          };
-          JS
-
-      # Expo prebuild para gerar android/ (sem --non-interactive; com CI=1)
+      # ---- Expo prebuild para gerar android/ (CI=1; sem --non-interactive) ----
       - name: Expo prebuild (gera android/)
         working-directory: ${{ env.APP_DIR }}
         env:
           CI: "1"
+          EXPO_NO_TELEMETRY: "1"
         run: |
           npx expo prebuild -p android --no-install
 
