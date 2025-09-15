@@ -1,4 +1,4 @@
-name: Android CI (Expo Local Gradle – Release)
+name: Android CI (Expo Local Gradle – Debug Bundled)
 
 on:
   push:
@@ -14,7 +14,7 @@ jobs:
     timeout-minutes: 90
 
     env:
-      ZIP_NAME: CyberChessExpo.zip   # <-- mude se o nome do seu ZIP for outro
+      ZIP_NAME: CyberChessExpo.zip   # <-- mude se o seu ZIP tiver outro nome
       APP_DIR: app
       NODE_VERSION: 18
 
@@ -36,7 +36,7 @@ jobs:
             exit 1
           fi
           unzip -q "$ZIP_NAME" -d "$APP_DIR"
-          # Se o ZIP tiver uma pasta única interna (ex.: CyberChessExpo/...), achata para $APP_DIR/
+          # Se o ZIP vier com uma pasta única interna (ex.: CyberChessExpo/...), achata para $APP_DIR/
           INNER=$(ls -1 "$APP_DIR" | head -n 1)
           if [ -d "$APP_DIR/$INNER" ] && [ -f "$APP_DIR/$INNER/package.json" ]; then
             shopt -s dotglob
@@ -94,7 +94,7 @@ jobs:
           };
           JS
 
-      # 5) (Novo) Gerar PNGs válidos para icon/adaptive-icon/splash (evita erro do jimp)
+      # 5) PNGs válidos (evita crash do jimp no prebuild)
       - name: Generate valid PNG assets (icon, adaptive-icon, splash)
         working-directory: ${{ env.APP_DIR }}
         run: |
@@ -123,19 +123,16 @@ jobs:
           unzip -q cmdline-tools.zip -d "$ANDROID_SDK_ROOT/cmdline-tools"
           mv "$ANDROID_SDK_ROOT/cmdline-tools/cmdline-tools" "$ANDROID_SDK_ROOT/cmdline-tools/latest"
           SDKMAN="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
-
           yes | "$SDKMAN" --sdk_root="$ANDROID_SDK_ROOT" --licenses
-
           if ! yes | "$SDKMAN" --sdk_root="$ANDROID_SDK_ROOT" "platforms;android-34" ; then
             yes | "$SDKMAN" --sdk_root="$ANDROID_SDK_ROOT" "platforms;android-33"
           fi
-
           yes | "$SDKMAN" --sdk_root="$ANDROID_SDK_ROOT" "platform-tools"
           yes | "$SDKMAN" --sdk_root="$ANDROID_SDK_ROOT" "build-tools;34.0.2" || \
           yes | "$SDKMAN" --sdk_root="$ANDROID_SDK_ROOT" "build-tools;34.0.0" || \
           yes | "$SDKMAN" --sdk_root="$ANDROID_SDK_ROOT" "build-tools;33.0.2"
 
-      # 7) Expo prebuild para gerar android/ (CI=1; sem --non-interactive)
+      # 7) Expo prebuild para gerar android/ (CI=1)
       - name: Expo prebuild (gera android/)
         working-directory: ${{ env.APP_DIR }}
         env:
@@ -144,36 +141,47 @@ jobs:
         run: |
           npx expo prebuild -p android --no-install
 
-      # 8) Patch do Gradle: assinar release com debug keystore e desativar minify/shrink
-      - name: Patch Gradle for release signing & packaging
-        working-directory: ${{ env.APP_DIR }}/android/app
+      # 8) Patches de Gradle: bundle em Debug + packagingOptions + memória
+      - name: Patch Gradle for debug bundle and packaging
+        working-directory: ${{ env.APP_DIR }}/android
         run: |
-          FILE=build.gradle
-          # Se existir bloco 'release { ... }', injeta configs; senão cria dentro de buildTypes
-          if grep -q "release\\s*{" "$FILE"; then
-            # injeta linhas após a primeira ocorrência de 'release {'
-            sed -i '0,/release[[:space:]]*{/s//release {\n            signingConfig signingConfigs.debug\n            minifyEnabled false\n            shrinkResources false/' "$FILE" || true
+          # A) gradle.properties: memória e flags básicas
+          grep -q '^org.gradle.jvmargs' gradle.properties || echo "org.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8" >> gradle.properties
+          grep -q '^android.useAndroidX=true' gradle.properties || echo "android.useAndroidX=true" >> gradle.properties
+          grep -q '^android.enableJetifier=true' gradle.properties || echo "android.enableJetifier=true" >> gradle.properties
+
+          APP_BLD=app/build.gradle
+
+          # B) bundle JS embutido também em Debug
+          if grep -q "project.ext.react" "$APP_BLD"; then
+            # injeta/força bundleInDebug true
+            sed -i '0,/project.ext.react[[:space:]]*=[[:space:]]*\[/s//project.ext.react = [\n    bundleInDebug: true,/' "$APP_BLD" || true
           else
-            # cria bloco release padrão
-            sed -i '/buildTypes[[:space:]]*{/a\        release {\n            signingConfig signingConfigs.debug\n            minifyEnabled false\n            shrinkResources false\n        }' "$FILE" || true
+            # cria bloco se não existir
+            sed -i '1i\project.ext.react = [\n    bundleInDebug: true,\n]\n' "$APP_BLD" || true
+          fi
+
+          # C) packagingOptions para evitar duplicatas META-INF
+          if ! grep -q "packagingOptions" "$APP_BLD"; then
+            sed -i '/android[[:space:]]*{/a\    packagingOptions {\n        resources {\n            excludes += ["META-INF/LICENSE*", "META-INF/AL2.0", "META-INF/LGPL2.1", "META-INF/DEPENDENCIES"]\n        }\n    }' "$APP_BLD" || true
           fi
 
       - name: Make Gradle wrapper executable
         working-directory: ${{ env.APP_DIR }}/android
         run: chmod +x ./gradlew
 
-      # 9) Build **Release** (bundle JS embutido, sem Metro)
-      - name: Build Release APK (Gradle)
+      # 9) Build **Debug com bundle embutido** (nada de Metro/localhost)
+      - name: Build Debug APK (bundled)
         working-directory: ${{ env.APP_DIR }}/android
         env:
-          GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8"
+          GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8"
           ANDROID_SDK_ROOT: ${{ env.ANDROID_SDK_ROOT }}
           ANDROID_HOME: ${{ env.ANDROID_HOME }}
         run: |
-          ./gradlew :app:assembleRelease --no-daemon
+          ./gradlew :app:assembleDebug --no-daemon --stacktrace --info --warning-mode all
 
-      - name: Upload APK artifact (release)
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: app-release
-          path: ${{ env.APP_DIR }}/android/app/build/outputs/apk/release/app-release.apk
+          name: app-debug-bundled
+          path: ${{ env.APP_DIR }}/android/app/build/outputs/apk/debug/app-debug.apk
