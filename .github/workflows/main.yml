@@ -14,7 +14,7 @@ jobs:
     timeout-minutes: 90
 
     env:
-      ZIP_NAME: CyberChessExpo.zip   # <-- mude se o nome do seu ZIP for outro
+      ZIP_NAME: CyberChessExpo.zip   # <-- mude se o seu ZIP tiver outro nome
       APP_DIR: app
       NODE_VERSION: 18
 
@@ -22,10 +22,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Ensure unzip & curl
+      - name: Ensure unzip, curl, ImageMagick
         run: |
           sudo apt-get update
-          sudo apt-get install -y unzip curl
+          sudo apt-get install -y unzip curl imagemagick
 
       - name: Unzip project
         run: |
@@ -36,7 +36,7 @@ jobs:
             exit 1
           fi
           unzip -q "$ZIP_NAME" -d "$APP_DIR"
-          # Se o ZIP vier com uma pasta única interna (ex.: CyberChessExpo/...), achata para $APP_DIR/
+          # Se o ZIP tiver uma pasta única interna (ex.: CyberChessExpo/...), achata para $APP_DIR/
           INNER=$(ls -1 "$APP_DIR" | head -n 1)
           if [ -d "$APP_DIR/$INNER" ] && [ -f "$APP_DIR/$INNER/package.json" ]; then
             shopt -s dotglob
@@ -83,7 +83,7 @@ jobs:
         run: |
           node -e "const fs=require('fs'); const f='app.json'; const j=JSON.parse(fs.readFileSync(f,'utf8')); j.expo=j.expo||{}; j.expo.android=j.expo.android||{}; if(!j.expo.android.package){ j.expo.android.package='com.samuel.cyberchess'; } fs.writeFileSync(f, JSON.stringify(j,null,2)); console.log('android.package =', j.expo.android.package);"
 
-      # 4) Babel mínimo: sem plugins
+      # 4) Escrever babel.config.js mínimo (sem plugins)
       - name: Write minimal babel.config.js
         working-directory: ${{ env.APP_DIR }}
         run: |
@@ -94,13 +94,26 @@ jobs:
           };
           JS
 
+      # 5) (Novo) Gerar PNGs válidos para icon/adaptive-icon/splash
+      - name: Generate valid PNG assets (icon, adaptive-icon, splash)
+        working-directory: ${{ env.APP_DIR }}
+        run: |
+          mkdir -p assets
+          # Ícone 1024x1024 (quadrado) com fundo #0a0c14
+          convert -size 1024x1024 canvas:"#0a0c14" assets/icon.png
+          # Adaptive icon 1024x1024
+          convert -size 1024x1024 canvas:"#0a0c14" assets/adaptive-icon.png
+          # Splash 2000x2000 (grande) com fundo #0a0c14
+          convert -size 2000x2000 canvas:"#0a0c14" assets/splash.png
+          echo "PNG assets gerados."
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
 
-      # 5) Definir caminhos do SDK Android usando diretório temporário do runner
+      # 6) Definir caminhos do SDK Android usando diretório temporário do runner
       - name: Define Android env paths
         run: |
           echo "ANDROID_SDK_ROOT=$RUNNER_TEMP/android-sdk" >> $GITHUB_ENV
@@ -126,7 +139,7 @@ jobs:
           yes | "$SDKMAN" --sdk_root="$ANDROID_SDK_ROOT" "build-tools;34.0.0" || \
           yes | "$SDKMAN" --sdk_root="$ANDROID_SDK_ROOT" "build-tools;33.0.2"
 
-      # 6) Expo prebuild para gerar android/ (CI=1; sem --non-interactive)
+      # 7) Expo prebuild para gerar android/ (CI=1; sem --non-interactive)
       - name: Expo prebuild (gera android/)
         working-directory: ${{ env.APP_DIR }}
         env:
